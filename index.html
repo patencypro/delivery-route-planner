@@ -54,6 +54,7 @@ input:focus-visible,textarea:focus-visible,button:focus-visible,a:focus-visible{
 .sug button.act,.sug button:hover{background:var(--panel)}
 .sug small,.sub{display:block;color:var(--muted);font-size:13px}
 .sug .tag{display:inline-block;font-size:11px;font-weight:600;line-height:1;padding:3px 6px;border-radius:6px;margin-right:6px;vertical-align:2px;background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
+.sug .tag.ref{background:color-mix(in srgb,var(--end) 18%,transparent);color:var(--end)}
 .sug .tag.home{background:color-mix(in srgb,var(--start) 18%,transparent);color:var(--start)}
 .sug small.docs{font-size:12px}
 .link{display:block;border:0;background:none;padding:6px 0 0;color:var(--start);font:600 13px Inter,sans-serif;cursor:pointer;min-height:28px}
@@ -138,7 +139,7 @@ ol.run .eta{font-family:Archivo,sans-serif;font-size:15px;white-space:nowrap}
   <p class="err" id="err" hidden></p>
 
   <div id="result"></div>
-  <p class="note" style="margin-top:24px">Dental offices: NPI Registry and OpenStreetMap, Dec 2026. Office hours: collected Dec 2026 from office websites and listings; call ahead if it matters. Addresses: Washoe County, Photon, Nominatim. Routing: OSRM. Drive times don't include live traffic.</p>
+  <p class="note" style="margin-top:24px">Dental offices: NPI Registry, OpenStreetMap and office websites, Dec 2026. Office hours: collected Dec 2026 from office websites and listings; call ahead if it matters. Addresses: Washoe County, Photon, Nominatim. Routing: OSRM. Drive times don't include live traffic.</p>
 </section>
 <div id="map"></div>
 </div>
@@ -152,8 +153,12 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let state={startMode:'addr',start:null,endMode:'start',end:null,stops:[],units:'mi',service:5,leaveAt:'',result:null};
 const uid=()=>Math.random().toString(36).slice(2,9);
 try{const s=JSON.parse(localStorage.getItem(KEY));if(s)state={...state,...s}}catch(e){}
-{const m=location.hash.match(/^#home=(-?[\d.]+),(-?[\d.]+),(.+)$/);
-  if(m){const label=decodeURIComponent(m[3]);state.home={label,main:'Home',sub:label,lat:+m[1],lon:+m[2]};history.replaceState(null,'',location.pathname)}}
+{ // private setup link: #home=lat,lon,label&ref=<office ids in base 36, dot-separated>. Saved on this device only; never in the site's files.
+  const q=new URLSearchParams(location.hash.slice(1));let used=false;
+  const hm=(q.get('home')||'').match(/^(-?[\d.]+),(-?[\d.]+),(.+)$/);
+  if(hm){state.home={label:hm[3],main:'Home',sub:hm[3],lat:+hm[1],lon:+hm[2]};used=true}
+  if(q.get('ref')){state.refs=q.get('ref').split('.').map(x=>parseInt(x,36)).filter(n=>n>=0);used=true}
+  if(used)history.replaceState(null,'',location.pathname)}
 if(state.home&&state.startMode==='addr'&&!state.start)state.start={...state.home,id:uid()};
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){}};
 save();
@@ -198,17 +203,18 @@ async function nominatim(q,limit){ // OpenStreetMap Nominatim: backup, only for 
 /* ---------- built-in dental offices (instant) ---------- */
 let OFFICES=[];
 const words=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().split(' ').filter(Boolean);
-fetch('dental_offices.json?v=2026-12-09-hours2') /* bump when the office data changes so phones skip the cached copy */.then(r=>r.json()).then(d=>{OFFICES=d.map(o=>({o,name:words([o.n,...(o.k||[])].join(' ')),
+fetch('dental_offices.json?v=2026-12-09-refs3') /* bump when the office data changes so phones skip the cached copy */.then(r=>r.json()).then(d=>{OFFICES=d.map(o=>({o,name:words([o.n,...(o.k||[])].join(' ')),
   all:words([o.n,...(o.k||[]),...(o.d||[]),o.s,o.c,o.z,...(o.t||[])].join(' '))}));renderStops();renderResult()}).catch(()=>{});
+const isRef=o=>(state.refs||[]).includes(o.id);
 function officePlace(o){const d=o.d||[],st=o.c==='Truckee'?'CA':'NV';
   return{main:o.n,sub:`${o.s}, ${o.c}`,label:`${o.n}, ${o.s}, ${o.c}, ${st} ${o.z}`,lat:o.la,lon:o.lo,phone:o.p||'',
-    docs:d.slice(0,3).join(', ')+(d.length>3?` +${d.length-3} more`:''),spec:(o.t||[]).join(', '),hours:o.hq!=='low'&&o.h||null,web:o.w||'',kind:'office'}}
+    docs:d.slice(0,3).join(', ')+(d.length>3?` +${d.length-3} more`:''),spec:(o.t||[]).join(', '),hours:o.hq!=='low'&&o.h||null,web:o.w||'',ref:isRef(o),kind:'office'}}
 function localSearch(q,limit){
   const qs=words(q);if(!qs.length)return[];
   const out=[];
   for(const x of OFFICES){let sc=0,ok=true;
     for(const t of qs){if(x.name.some(w=>w.startsWith(t)))sc+=3;else if(x.all.some(w=>w.startsWith(t)))sc+=1;else{ok=false;break}}
-    if(ok)out.push([sc+(x.name.join(' ').startsWith(qs.join(' '))?4:0),x.o])}
+    if(ok)out.push([sc+(x.name.join(' ').startsWith(qs.join(' '))?4:0)+(isRef(x.o)?2.5:0),x.o])}
   out.sort((a,b)=>b[0]-a[0]||a[1].n.localeCompare(b[1].n));
   const res=out.slice(0,limit).map(r=>officePlace(r[1]));
   const h=state.home;
@@ -248,7 +254,7 @@ function attachSearch(input,onPick){
   const box=document.createElement('div');box.className='sug';input.after(box);
   let items=[],act=-1,t,ctl,note='';
   const hide=()=>{box.classList.remove('on');act=-1};
-  const tag=p=>p.kind==='office'?'<span class="tag">Dental office</span>':p.kind==='home'?'<span class="tag home">Home</span>':'';
+  const tag=p=>p.kind==='office'?(p.ref?'<span class="tag ref">Referring</span>':'<span class="tag">Dental office</span>'):p.kind==='home'?'<span class="tag home">Home</span>':'';
   const render=()=>{box.innerHTML=items.map((p,i)=>`<button type="button" data-i="${i}" class="${i===act?'act':''}">${tag(p)}${esc(p.main)}<small>${esc(p.sub)}</small>${p.docs?`<small class="docs">${esc(p.docs)}${p.spec?' · '+esc(p.spec):''}</small>`:''}${p.kind==='office'?`<small class="docs">${esc(hoursText(p,true))}</small>`:''}</button>`).join('')+(note?`<div class="msg">${note}</div>`:'');
     box.classList.toggle('on',!!(items.length||note))};
   const add=r=>{for(const p of r){if(items.length>=8)break;
