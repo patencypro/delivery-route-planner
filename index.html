@@ -136,10 +136,11 @@ ol.run .eta{font-family:Archivo,sans-serif;font-size:15px;white-space:nowrap}
   <div class="row"><div class="seg" id="unitSeg" style="flex:1"><button type="button" data-v="mi">Miles</button><button type="button" data-v="km">Kilometres</button></div></div>
 
   <div style="margin-top:16px"><button class="btn primary" type="button" id="go">Find the fastest route</button></div>
+  <p class="note" id="traffic" style="margin-top:8px"></p>
   <p class="err" id="err" hidden></p>
 
   <div id="result"></div>
-  <p class="note" style="margin-top:24px">Dental offices: NPI Registry, OpenStreetMap and office websites, Dec 2026. Office hours: collected Dec 2026 from office websites and listings; call ahead if it matters. Addresses: Washoe County, Photon, Nominatim. Routing: OSRM. Drive times don't include live traffic.</p>
+  <p class="note" style="margin-top:24px">Dental offices: NPI Registry, OpenStreetMap and office websites, Dec 2026. Office hours: collected Dec 2026 from office websites and listings; call ahead if it matters. Addresses: Washoe County, Photon, Nominatim. Routing: OSRM, plus live traffic from TomTom when a traffic key is set on this device.</p>
 </section>
 <div id="map"></div>
 </div>
@@ -157,6 +158,7 @@ try{const s=JSON.parse(localStorage.getItem(KEY));if(s)state={...state,...s}}cat
   const q=new URLSearchParams(location.hash.slice(1));let used=false;
   const hm=(q.get('home')||'').match(/^(-?[\d.]+),(-?[\d.]+),(.+)$/);
   if(hm){state.home={label:hm[3],main:'Home',sub:hm[3],lat:+hm[1],lon:+hm[2]};used=true}
+  if(q.get('tt')){state.ttKey=q.get('tt').trim();used=true}
   if(q.get('ref')){state.refs=q.get('ref').split('.').map(x=>parseInt(x,36)).filter(n=>n>=0);used=true}
   if(used)history.replaceState(null,'',location.pathname)}
 if(state.home&&state.startMode==='addr'&&!state.start)state.start={...state.home,id:uid()};
@@ -352,6 +354,31 @@ const OSRM='https://router.project-osrm.org';
 const cstr=pts=>pts.map(p=>`${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
 function showErr(m){const e=$('#err');e.textContent=m||'';e.hidden=!m}
 async function osrm(path){const r=await fetch(OSRM+path);const j=await r.json().catch(()=>({}));if(!r.ok||j.code!=='Ok')throw new Error(j.message||j.code||'Routing failed ('+r.status+')');return j}
+/* ---------- live traffic (TomTom) ---------- */
+// The key lives only in this device's storage (set by the private setup link or the button), never in the site's files.
+function paintTraffic(){const el=$('#traffic');
+  el.innerHTML=state.ttKey?'Live traffic: on <button class="link" style="display:inline;padding:0 0 0 6px" type="button" id="ttSet">Change key</button>':'Live traffic: off <button class="link" style="display:inline;padding:0 0 0 6px" type="button" id="ttSet">Add TomTom key</button>';
+  $('#ttSet').onclick=()=>{const k=prompt('TomTom API key (leave empty to turn live traffic off):',state.ttKey||'');if(k===null)return;state.ttKey=k.trim()||undefined;save();paintTraffic()}}
+function departAt(){ // 'now' unless the planned departure is still ahead
+  const [h,m]=(state.leaveAt||'08:00').split(':').map(Number),d=dayDate();d.setHours(h,m,0,0);
+  if(d.getTime()<=Date.now()+60000)return 'now';
+  const z=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}T${z(h)}:${z(m)}:00`}
+async function ttRoute(path,best){
+  const loc=path.map(p=>`${p.lat.toFixed(6)},${p.lon.toFixed(6)}`).join(':');
+  const q=new URLSearchParams({key:state.ttKey,traffic:'true',travelMode:'car',routeType:'fastest',departAt:departAt()});
+  if(best)q.set('computeBestOrder','true');
+  const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),20000);
+  try{const r=await fetch(`https://api.tomtom.com/routing/1/calculateRoute/${loc}/json?${q}`,{signal:ctl.signal});
+    const j=await r.json().catch(()=>({}));
+    if(r.status===403||r.status===401)throw new Error('the TomTom key was refused');
+    if(r.status===429)throw new Error('TomTom limit reached');
+    if(!r.ok||!j.routes||!j.routes.length)throw new Error((j.detailedError&&j.detailedError.message)||(j.error&&j.error.description)||'TomTom error '+r.status);
+    const R=j.routes[0];
+    return{t:R.summary.travelTimeInSeconds,delay:R.summary.trafficDelayInSeconds||0,
+      legs:R.legs.map(l=>({d:l.summary.lengthInMeters,t:l.summary.travelTimeInSeconds})),
+      geo:R.legs.flatMap(l=>(l.points||[]).map(x=>[x.latitude,x.longitude])),opt:j.optimizedWaypoints||null}}
+  finally{clearTimeout(tm)}}
+
 /* ---------- opening hours ---------- */
 const DAYS=['su','mo','tu','we','th','fr','sa'],DAYNAME=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const dayDate=()=>{const [y,m,d]=(state.day||todayStr()).split('-').map(Number);return new Date(y,m-1,d)};
@@ -405,7 +432,7 @@ $('#go').onclick=async()=>{
         seq=[...seq.slice(k+1),...seq.slice(0,k+1)];
       }
     }
-    const win=pts.map(p=>stops.includes(p)?windowsFor(p):null);
+    const win=pts.map(p=>stops.includes(p)?windowsFor(p):null);let ctx=null;
     if(win.some(Boolean)&&stops.length>1){ // some offices have posted hours: reorder so each is reached while open
       const D=(await osrm(`/table/v1/driving/${cstr(pts)}?annotations=duration`)).durations;
       const [lh,lm]=(state.leaveAt||'08:00').split(':').map(Number);
@@ -413,13 +440,31 @@ $('#go').onclick=async()=>{
       const si=pts.map((p,i)=>i).filter(i=>stops.includes(pts[i]));
       const close=i=>win[i]&&win[i].length?win[i].at(-1)[1]:1e9,open=i=>win[i]&&win[i].length?win[i][0][0]:0;
       const seeds=[seq.filter(i=>si.includes(i)),[...si].sort((a,b)=>close(a)-close(b)),[...si].sort((a,b)=>open(a)-open(b)||close(a)-close(b))];
-      const best=seeds.map(o=>improve(o,c)).sort((a,b)=>a.cost-b.cost)[0];
+      const best=seeds.map(o=>improve(o,c)).sort((a,b)=>a.cost-b.cost)[0];ctx=c;
       seq=[...(S?[0]:[]),...best.order,...(E==='addr'?[pts.length-1]:[])];
     }
-    const ordered=seq.map(i=>pts[i]);const path=round?[...ordered,ordered[0]]:ordered;
-    let legs=[],geo=null;
-    if(path.length>1){const r=await osrm(`/route/v1/driving/${cstr(path)}?overview=full&geometries=geojson`);legs=r.routes[0].legs.map(l=>({d:l.distance,t:l.duration}));geo=r.routes[0].geometry.coordinates.map(c=>[c[1],c[0]])}
-    state.result={order:ordered.map(p=>p.id),round,legs,geo,done:{},skipped:closed.map(p=>p.id)};save();renderResult();fitAll();
+    const pathOf=sq=>{const o=sq.map(i=>pts[i]);return round?[...o,o[0]]:o};
+    let legs=[],geo=null,traffic=null,path=pathOf(seq);
+    if(path.length>1&&state.ttKey){ // live traffic: re-time the route, and let traffic change the order where it helps
+      btn.innerHTML='<span class="spin"></span> Checking live traffic…';
+      try{let A=await ttRoute(path,false);
+        if(!ctx&&path.length>=5){ // no opening hours in play: ask TomTom for its own order (ends stay fixed) and keep the quicker one
+          const B=await ttRoute(path,true).catch(()=>null);
+          if(B&&B.opt&&B.opt.length&&B.t<A.t-30){const mid=seq.slice(1,round?undefined:-1),nm=[];
+            B.opt.forEach(w=>{nm[w.optimizedIndex]=mid[w.providedIndex]});
+            if(nm.length===mid.length&&nm.every(x=>x!=null)){seq=round?[seq[0],...nm]:[seq[0],...nm,seq.at(-1)];path=pathOf(seq);A=B}}}
+        else if(ctx){ // opening hours in play: scale drive times by today's traffic and re-check the order
+          const r=[];A.legs.forEach((l,k)=>{const a=pts.indexOf(path[k]),b=pts.indexOf(path[k+1]);const o=ctx.D[a]&&ctx.D[a][b];if(o>60)r.push(l.t/o)});
+          r.sort((x,y)=>x-y);const f=r.length?r[r.length>>1]:1;
+          if(Math.abs(f-1)>0.05){const D2=ctx.D.map(row=>row.map(v=>v*f));A.legs.forEach((l,k)=>{const a=pts.indexOf(path[k]),b=pts.indexOf(path[k+1]);if(a>=0&&b>=0)D2[a][b]=l.t});
+            const c2={...ctx,D:D2},S0=S?1:0,cur=seq.slice(S0,E==='addr'?-1:undefined),better=improve(cur,c2);
+            if(better.order.join()!==cur.join()){const s2=[...(S?[seq[0]]:[]),...better.order,...(E==='addr'?[seq.at(-1)]:[])];const p2=pathOf(s2);
+              const A2=await ttRoute(p2,false).catch(()=>null);if(A2){seq=s2;path=p2;A=A2}}}}
+        legs=A.legs;geo=A.geo.length?A.geo:null;traffic={on:true,delay:A.delay}}
+      catch(e){traffic={on:false,why:e.name==='AbortError'?'TomTom took too long':e.message}}}
+    if(path.length>1&&!legs.length){const r=await osrm(`/route/v1/driving/${cstr(path)}?overview=full&geometries=geojson`);legs=r.routes[0].legs.map(l=>({d:l.distance,t:l.duration}));geo=r.routes[0].geometry.coordinates.map(c=>[c[1],c[0]])}
+    const ordered=seq.map(i=>pts[i]);
+    state.result={order:ordered.map(p=>p.id),round,legs,geo,traffic,done:{},skipped:closed.map(p=>p.id)};save();renderResult();fitAll();
     if(matchMedia('(max-width:760px)').matches)$('#result').scrollIntoView({behavior:'smooth'});
   }catch(e){showErr('Could not plan the route: '+e.message+'. Check that every address is reachable by road, then try again.')}
   btn.disabled=false;btn.textContent='Find the fastest route';
@@ -466,6 +511,7 @@ function renderResult(){
   const doneN=Object.values(R.done).filter(Boolean).length;
   const skipped=(R.skipped||[]).map(byId).filter(Boolean);
   box.innerHTML=`<div class="summary"><div><span class="big">${dur(drive+svc*nStops+waitTot)}</span>total${waitTot?` incl. ${dur(waitTot)} waiting`:' with stops'}</div><div><span class="big">${dist(km)}</span>${dur(drive)} driving</div><div><span class="big">${doneN}/${nStops}</span>delivered</div></div>
+    <p class="note">${R.traffic&&R.traffic.on?`Drive times include ${departAt()==='now'?'current':'expected'} traffic${R.traffic.delay>=60?` (${dur(R.traffic.delay)} of delays)`:''}.`:R.traffic?`Live traffic unavailable (${esc(R.traffic.why)}); drive times are without traffic.`:'Drive times are without traffic.'}</p>
     ${badN?`<p class="err">${badN} stop${badN>1?'s':''} can't be reached while open with this start time. Try leaving earlier or another day.</p>`:''}
     ${skipped.length?`<div class="skipped"><strong>Left off the route — closed ${DAYNAME[dayDate().getDay()]}:</strong> ${skipped.map(p=>esc(p.main)).join(', ')}</div>`:''}
     <ol class="run">${rows}</ol>
@@ -486,6 +532,7 @@ function drawMap(){
 function fitAll(){const ps=[state.startMode==='addr'&&state.start,state.endMode==='addr'&&state.end,...state.stops].filter(Boolean);
   if(ps.length>1)map.fitBounds(ps.map(p=>[p.lat,p.lon]),{padding:[40,40]});else if(ps.length)map.setView([ps[0].lat,ps[0].lon],13)}
 
+paintTraffic();
 function changed(){state.result=null;save();paintStart();paintEnd();
   $('#endSeg [data-v=start]').disabled=state.startMode!=='addr';
   placeBox('start');placeBox('end');renderStops();renderResult()}
