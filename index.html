@@ -53,6 +53,10 @@ input:focus-visible,textarea:focus-visible,button:focus-visible,a:focus-visible{
 .sug button:last-child{border-bottom:0}
 .sug button.act,.sug button:hover{background:var(--panel)}
 .sug small,.sub{display:block;color:var(--muted);font-size:13px}
+.sug .tag{display:inline-block;font-size:11px;font-weight:600;line-height:1;padding:3px 6px;border-radius:6px;margin-right:6px;vertical-align:2px;background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
+.sug .tag.home{background:color-mix(in srgb,var(--start) 18%,transparent);color:var(--start)}
+.sug small.docs{font-size:12px}
+.link{display:block;border:0;background:none;padding:6px 0 0;color:var(--start);font:600 13px Inter,sans-serif;cursor:pointer;min-height:28px}
 .sug .msg{padding:10px 12px;color:var(--muted);font-size:14px}
 ol.stops{list-style:none;margin:10px 0 0;padding:0}
 ol.stops li{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
@@ -111,7 +115,7 @@ ol.run .eta{font-family:Archivo,sans-serif;font-size:15px;white-space:nowrap}
   <div id="endBox"></div>
 
   <h2><span class="dot" style="background:var(--accent)"></span>Stops <span id="stopCount" class="sub" style="display:inline;font-family:Inter"></span></h2>
-  <div class="field"><div class="wrap"><input type="text" id="stopInput" placeholder="Search an address or place to add" autocomplete="off"></div></div>
+  <div class="field"><div class="wrap"><input type="text" id="stopInput" placeholder="Office name, doctor or address" autocomplete="off"></div></div>
   <details id="bulk">
     <summary>Paste a list of addresses</summary>
     <textarea id="bulkText" placeholder="One address per line"></textarea>
@@ -130,7 +134,7 @@ ol.run .eta{font-family:Archivo,sans-serif;font-size:15px;white-space:nowrap}
   <p class="err" id="err" hidden></p>
 
   <div id="result"></div>
-  <p class="note" style="margin-top:24px">Address search: OpenStreetMap (Photon, with Nominatim as backup). Routing: OSRM. Drive times don't include live traffic.</p>
+  <p class="note" style="margin-top:24px">Dental offices: NPI Registry and OpenStreetMap, Dec 2026. Addresses: Washoe County, Photon, Nominatim. Routing: OSRM. Drive times don't include live traffic.</p>
 </section>
 <div id="map"></div>
 </div>
@@ -142,9 +146,13 @@ const KEY='deliveryRoutePlanner.v1';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let state={startMode:'addr',start:null,endMode:'start',end:null,stops:[],units:'mi',service:5,leaveAt:'',result:null};
-try{const s=JSON.parse(localStorage.getItem(KEY));if(s)state={...state,...s}}catch(e){}
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){}};
 const uid=()=>Math.random().toString(36).slice(2,9);
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s)state={...state,...s}}catch(e){}
+{const m=location.hash.match(/^#home=(-?[\d.]+),(-?[\d.]+),(.+)$/);
+  if(m){const label=decodeURIComponent(m[3]);state.home={label,main:'Home',sub:label,lat:+m[1],lon:+m[2]};history.replaceState(null,'',location.pathname)}}
+if(state.home&&state.startMode==='addr'&&!state.start)state.start={...state.home,id:uid()};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){}};
+save();
 
 /* ---------- map ---------- */
 const map=L.map('map',{zoomControl:true}).setView([39.5,-98.5],4);
@@ -162,14 +170,14 @@ function fmt(f){
   return{main,sub:[...new Set(rest)].join(', '),label:[main,...new Set(rest)].join(', '),lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0]};
 }
 let photonDownUntil=0;
-async function geocode(q,limit,signal){ // Photon: fast type-ahead suggestions
+async function geocode(q,limit,signal){ // Photon: type-ahead suggestions for anywhere (skipped for 10 min after a failure)
   if(Date.now()<photonDownUntil)throw new Error('photon down');
   const b=bias();let u=`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=${limit}&lang=en`;
   if(b)u+=`&lat=${b.lat.toFixed(4)}&lon=${b.lon.toFixed(4)}`;
-  const c=new AbortController(),tm=setTimeout(()=>c.abort(),6000);signal?.addEventListener('abort',()=>c.abort());
+  const c=new AbortController(),tm=setTimeout(()=>c.abort(),2500);signal?.addEventListener('abort',()=>c.abort());
   try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw new Error('search '+r.status);
     return (await r.json()).features.map(fmt).filter(p=>p.main)}
-  catch(e){if(!signal?.aborted)photonDownUntil=Date.now()+120000;throw e}
+  catch(e){if(!signal?.aborted)photonDownUntil=Date.now()+600000;throw e}
   finally{clearTimeout(tm)}
 }
 async function nominatim(q,limit){ // OpenStreetMap Nominatim: backup, only for a deliberate search (its rules forbid type-ahead)
@@ -182,19 +190,81 @@ async function nominatim(q,limit){ // OpenStreetMap Nominatim: backup, only for 
     return{main,sub:[...new Set(rest)].join(', '),label:[main,...new Set(rest)].join(', '),lat:+x.lat,lon:+x.lon}})
     .filter((p,i,a)=>a.findIndex(o=>o.label===p.label)===i);
 }
-async function findOne(q){try{return {p:(await geocode(q,1))[0],slow:false}}catch(e){return {p:(await nominatim(q,1))[0],slow:true}}}
+
+/* ---------- built-in dental offices (instant) ---------- */
+let OFFICES=[];
+const words=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().split(' ').filter(Boolean);
+fetch('dental_offices.json').then(r=>r.json()).then(d=>{OFFICES=d.map(o=>({o,name:words([o.n,...(o.k||[])].join(' ')),
+  all:words([o.n,...(o.k||[]),...(o.d||[]),o.s,o.c,o.z,...(o.t||[])].join(' '))}))}).catch(()=>{});
+function officePlace(o){const d=o.d||[],st=o.c==='Truckee'?'CA':'NV';
+  return{main:o.n,sub:`${o.s}, ${o.c}`,label:`${o.n}, ${o.s}, ${o.c}, ${st} ${o.z}`,lat:o.la,lon:o.lo,phone:o.p||'',
+    docs:d.slice(0,3).join(', ')+(d.length>3?` +${d.length-3} more`:''),spec:(o.t||[]).join(', '),kind:'office'}}
+function localSearch(q,limit){
+  const qs=words(q);if(!qs.length)return[];
+  const out=[];
+  for(const x of OFFICES){let sc=0,ok=true;
+    for(const t of qs){if(x.name.some(w=>w.startsWith(t)))sc+=3;else if(x.all.some(w=>w.startsWith(t)))sc+=1;else{ok=false;break}}
+    if(ok)out.push([sc+(x.name.join(' ').startsWith(qs.join(' '))?4:0),x.o])}
+  out.sort((a,b)=>b[0]-a[0]||a[1].n.localeCompare(b[1].n));
+  const res=out.slice(0,limit).map(r=>officePlace(r[1]));
+  const h=state.home;
+  if(h&&qs.every(t=>'home'.startsWith(t)||words(h.label).some(w=>w.startsWith(t))))res.unshift({...h,main:'Home',sub:h.label,kind:'home'});
+  return res;
+}
+
+/* ---------- Washoe County address points (Reno, Sparks): live, about 0.3 s ---------- */
+const ABBR={street:'ST',avenue:'AVE',boulevard:'BLVD',drive:'DR',road:'RD',lane:'LN',parkway:'PKWY',court:'CT',circle:'CIR',place:'PL',highway:'HWY',
+  north:'N',south:'S',east:'E',west:'W',first:'1ST',second:'2ND',third:'3RD',fourth:'4TH',fifth:'5TH',sixth:'6TH',seventh:'7TH',eighth:'8TH',ninth:'9TH',tenth:'10TH'};
+const CW='https://gisenterprise.washoecounty.gov/server/rest/services/WashoeGIS/Addresses/FeatureServer/0/query';
+const tcase=s=>String(s).toLowerCase().replace(/\b[a-z]/g,c=>c.toUpperCase()).replace(/\b(Ne|Nw|Se|Sw)\b/g,m=>m.toUpperCase()).replace(/\b(\d+)(St|Nd|Rd|Th)\b/g,(m,a,b)=>a+b.toLowerCase());
+async function countyOnce(prefix,signal){ // the county firewall only accepts a plain "starts with" query
+  const u=CW+'?'+new URLSearchParams({where:`ADDRESS LIKE '${prefix}%'`,outFields:'ADDRESS,MUNI,ZIP',outSR:'4326',orderByFields:'ADDRESS',resultRecordCount:'30',f:'json'});
+  const j=await (await fetch(u,{signal})).json();const seen=new Set(),out=[];
+  for(const f of j.features||[]){const a=f.attributes.ADDRESS;if(!a||seen.has(a))continue;seen.add(a);
+    const city=tcase(f.attributes.MUNI||''),tail=`${city?city+', ':''}NV ${f.attributes.ZIP||''}`.trim();
+    out.push({main:tcase(a),sub:tail,label:`${tcase(a)}, ${tail}`,lat:f.geometry.y,lon:f.geometry.x,kind:'addr'})}
+  return out;
+}
+async function countySearch(q,signal){
+  const w=q.split(',')[0].toUpperCase().replace(/[^A-Z0-9 ]/g,' ').trim().split(/\s+/).map(x=>ABBR[x.toLowerCase()]||x);
+  if(w.length<2||!/^\d+[A-Z]?$/.test(w[0]))return[];
+  let r=await countyOnce(w.join(' '),signal).catch(()=>[]);
+  if(!r.length&&!['N','S','E','W'].includes(w[1]))
+    r=(await Promise.all(['N','S','E','W'].map(d=>countyOnce([w[0],d,...w.slice(1)].join(' '),signal).catch(()=>[])))).flat();
+  return r.slice(0,6);
+}
+async function findOne(q){ // for pasted lists: built-in offices, then county, then Photon, then Nominatim
+  const l=localSearch(q,1).filter(p=>p.kind==='office');if(l.length)return{p:l[0],wait:0};
+  const c=await countySearch(q).catch(()=>[]);if(c.length)return{p:c[0],wait:150};
+  try{const g=await geocode(q,1);if(g.length)return{p:g[0],wait:250}}catch(e){}
+  return{p:(await nominatim(q,1))[0],wait:1100};
+}
+const asPlace=p=>{const{kind,...rest}=p;return{...rest,id:uid()}};
 function attachSearch(input,onPick){
   const box=document.createElement('div');box.className='sug';input.after(box);
-  let items=[],act=-1,t,ctl;
+  let items=[],act=-1,t,ctl,note='';
   const hide=()=>{box.classList.remove('on');act=-1};
-  const render=()=>{box.innerHTML=items.length?items.map((p,i)=>`<button type="button" data-i="${i}" class="${i===act?'act':''}">${esc(p.main)}<small>${esc(p.sub)}</small></button>`).join(''):'<div class="msg">No matches — try adding the city or ZIP</div>';box.classList.add('on')};
-  const pick=i=>{const p=items[i];if(!p)return;input.value='';hide();onPick({id:uid(),label:p.label,main:p.main,sub:p.sub,lat:p.lat,lon:p.lon})};
-  input.addEventListener('input',()=>{clearTimeout(t);const q=input.value.trim();if(q.length<3){hide();return}
-    t=setTimeout(async()=>{ctl?.abort();ctl=new AbortController();
-      box.innerHTML='<div class="msg"><span class="spin"></span> Searching…</div>';box.classList.add('on');
-      try{items=await geocode(q,6,ctl.signal);act=items.length?0:-1;render()}catch(e){if(!ctl.signal.aborted){items=[];box.innerHTML='<div class="msg">Live suggestions are down right now. Press Enter (or Go) to search.</div>'}}},300)});
-  const deep=async q=>{clearTimeout(t);ctl?.abort();box.innerHTML='<div class="msg"><span class="spin"></span> Searching…</div>';box.classList.add('on');
-    try{items=await nominatim(q,6);act=items.length?0:-1;render()}catch(e){box.innerHTML='<div class="msg">Search is unavailable right now. Check your connection.</div>'}};
+  const tag=p=>p.kind==='office'?'<span class="tag">Dental office</span>':p.kind==='home'?'<span class="tag home">Home</span>':'';
+  const render=()=>{box.innerHTML=items.map((p,i)=>`<button type="button" data-i="${i}" class="${i===act?'act':''}">${tag(p)}${esc(p.main)}<small>${esc(p.sub)}</small>${p.docs?`<small class="docs">${esc(p.docs)}${p.spec?' · '+esc(p.spec):''}</small>`:''}</button>`).join('')+(note?`<div class="msg">${note}</div>`:'');
+    box.classList.toggle('on',!!(items.length||note))};
+  const add=r=>{for(const p of r){if(items.length>=8)break;
+    if(!items.some(o=>Math.abs(o.lat-p.lat)<3e-4&&Math.abs(o.lon-p.lon)<3e-4&&(o.kind!=='addr'||o.main===p.main)))items.push(p)}
+    if(act<0&&items.length)act=0};
+  const pick=i=>{const p=items[i];if(!p)return;input.value='';hide();onPick(asPlace(p))};
+  input.addEventListener('input',()=>{clearTimeout(t);ctl?.abort();const q=input.value.trim();
+    items=[];act=-1;note='';if(q.length<2){hide();return}
+    add(localSearch(q,6));
+    const isAddr=/^\d+[a-z]?\s+\S/i.test(q),more=q.length>=3&&(isAddr||items.length<3);
+    if(more)note='<span class="spin"></span> Searching addresses…';
+    render();if(!more)return;
+    t=setTimeout(()=>{ctl=new AbortController();const sig=ctl.signal,jobs=[];
+      if(isAddr)jobs.push(countySearch(q,sig));
+      if(items.length<3)jobs.push(geocode(q,5,sig));
+      jobs.forEach(j=>j.then(r=>{if(!sig.aborted){add(r);render()}}).catch(()=>{}));
+      Promise.allSettled(jobs).then(()=>{if(sig.aborted)return;note=items.length?'':'No matches yet. Press Enter (or Go) to search everywhere.';render()});
+    },200)});
+  const deep=async q=>{clearTimeout(t);ctl?.abort();items=[];act=-1;note='<span class="spin"></span> Searching everywhere…';render();
+    try{add(await nominatim(q,6));note=items.length?'':'No matches — try adding the city or ZIP.'}catch(e){note='Search is unavailable right now. Check your connection.'}render()};
   input.addEventListener('keydown',e=>{const on=box.classList.contains('on');
     if(e.key==='Enter'){e.preventDefault();if(on&&items.length&&act>=0)pick(act);else if(input.value.trim().length>=3)deep(input.value.trim());return}
     if(!on)return;
@@ -211,9 +281,13 @@ function placeBox(which){
   const box=$(which==='start'?'#startBox':'#endBox'),mode=state[which+'Mode'];
   if(mode!=='addr'){box.innerHTML=which==='end'&&mode==='start'?'<p class="note">The route returns to your start address.</p>':'';return}
   const p=state[which];
-  if(p){box.innerHTML=`<div class="chosen"><span class="num ${which==='start'?'s':'e'}">${which==='start'?'S':'F'}</span><span class="t">${esc(p.main)}<span class="sub">${esc(p.sub)}</span></span><button class="btn icon" type="button" aria-label="Change ${which} address" data-clear>✕</button></div>`;
-    box.querySelector('[data-clear]').onclick=()=>{state[which]=null;changed()};return}
-  box.innerHTML=`<div class="field"><div class="wrap"><input type="text" placeholder="Search ${which==='start'?'start':'finish'} address" autocomplete="off"></div>${which==='start'?'<button class="btn" type="button" data-loc>Use my location</button>':''}</div>`;
+  const isHome=q=>state.home&&q&&Math.abs(q.lat-state.home.lat)<1e-5&&Math.abs(q.lon-state.home.lon)<1e-5;
+  if(p){box.innerHTML=`<div class="chosen"><span class="num ${which==='start'?'s':'e'}">${which==='start'?'S':'F'}</span><span class="t">${esc(p.main)}<span class="sub">${esc(p.sub)}</span>${isHome(p)?'':'<button class="link" type="button" data-sethome>Save as home</button>'}</span><button class="btn icon" type="button" aria-label="Change ${which} address" data-clear>✕</button></div>`;
+    box.querySelector('[data-clear]').onclick=()=>{state[which]=null;changed()};
+    const sh=box.querySelector('[data-sethome]');if(sh)sh.onclick=()=>{state.home={label:p.label,main:'Home',sub:p.label,lat:p.lat,lon:p.lon};state[which]={...state.home,id:uid()};changed()};
+    return}
+  box.innerHTML=`<div class="field"><div class="wrap"><input type="text" placeholder="Search ${which==='start'?'start':'finish'} address" autocomplete="off"></div>${state.home?'<button class="btn" type="button" data-home>Home</button>':''}${which==='start'?'<button class="btn" type="button" data-loc>My location</button>':''}</div>`;
+  const hb=box.querySelector('[data-home]');if(hb)hb.onclick=()=>{state[which]={...state.home,id:uid()};changed()};
   attachSearch(box.querySelector('input'),pl=>{state[which]=pl;changed();map.setView([pl.lat,pl.lon],13)});
   const loc=box.querySelector('[data-loc]');
   if(loc)loc.onclick=()=>{if(!navigator.geolocation){showErr('Location is not available in this browser.');return}
@@ -221,7 +295,7 @@ function placeBox(which){
     navigator.geolocation.getCurrentPosition(async pos=>{const lat=pos.coords.latitude,lon=pos.coords.longitude;let main='My location',sub=`${lat.toFixed(5)}, ${lon.toFixed(5)}`;
       try{const r=await fetch(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lon}&lang=en`);const f=(await r.json()).features[0];if(f){const p=fmt(f);main=p.main;sub=p.sub}}catch(e){}
       state.start={id:uid(),label:main+', '+sub,main,sub,lat,lon};changed();map.setView([lat,lon],13)},
-      ()=>{loc.textContent='Use my location';showErr('Could not get your location. Allow location access, or type the address.')},{enableHighAccuracy:true,timeout:15000})};
+      ()=>{loc.textContent='My location';showErr('Could not get your location. Allow location access, or type the address.')},{enableHighAccuracy:true,timeout:15000})};
 }
 function bindSeg(id,key,after){
   const seg=$(id);
@@ -247,8 +321,8 @@ $('#bulkGo').onclick=async()=>{
   const lines=$('#bulkText').value.split('\n').map(s=>s.trim()).filter(Boolean);if(!lines.length)return;
   const btn=$('#bulkGo'),msg=$('#bulkMsg'),missed=[];btn.disabled=true;
   for(let i=0;i<lines.length;i++){msg.textContent=`Finding ${i+1} of ${lines.length}…`;
-    let slow=true;try{const f=await findOne(lines[i]);slow=f.slow;if(f.p){state.stops.push({id:uid(),...f.p});changed()}else missed.push(lines[i])}catch(e){missed.push(lines[i])}
-    await new Promise(r=>setTimeout(r,slow?1100:250))}
+    let wait=1100;try{const f=await findOne(lines[i]);wait=f.wait;if(f.p){state.stops.push(asPlace(f.p));changed()}else missed.push(lines[i])}catch(e){missed.push(lines[i])}
+    if(wait)await new Promise(r=>setTimeout(r,wait))}
   btn.disabled=false;$('#bulkText').value=missed.join('\n');
   msg.textContent=missed.length?`Added ${lines.length-missed.length}. Couldn't find ${missed.length} — they're left in the box; add a city or ZIP and try again.`:`Added all ${lines.length}. Check the list below.`;
   fitAll();
@@ -323,7 +397,7 @@ function renderResult(){
     const done=isStop&&R.done[p.id];
     return `<li class="${done?'done':''}"><span class="num ${isStart?'s':isEnd?'e':''}">${isStart?'S':isEnd?'F':n}</span>
       <span class="t">${esc(p.main)}<span class="sub">${esc(p.sub)}</span><span class="leg">${leg}</span></span>
-      <span style="text-align:right"><span class="eta">${eta}</span><span class="acts" style="margin-top:6px">${isStop?`<button class="btn icon" type="button" aria-label="Mark delivered" aria-pressed="${!!done}" data-done="${esc(p.id)}">${done?'↺':'✓'}</button>`:''}${!isStart?`<a class="btn icon" aria-label="Navigate to ${esc(p.main)} in Google Maps" href="${gUrl(null,p,[])}" target="_blank" rel="noopener">Go</a>`:''}</span></span></li>`;
+      <span style="text-align:right"><span class="eta">${eta}</span><span class="acts" style="margin-top:6px">${isStop?`<button class="btn icon" type="button" aria-label="Mark delivered" aria-pressed="${!!done}" data-done="${esc(p.id)}">${done?'↺':'✓'}</button>`:''}${isStop&&p.phone?`<a class="btn icon" aria-label="Call ${esc(p.main)}" href="tel:${esc(p.phone)}">Call</a>`:''}${!isStart?`<a class="btn icon" aria-label="Navigate to ${esc(p.main)} in Google Maps" href="${gUrl(null,p,[])}" target="_blank" rel="noopener">Go</a>`:''}</span></span></li>`;
   }).join('');
   // Google Maps links: at most 9 waypoints per link (mobile limit), legs overlap at the joins
   const links=[];let i=0;
