@@ -198,7 +198,7 @@ async function nominatim(q,limit){ // OpenStreetMap Nominatim: backup, only for 
 /* ---------- built-in dental offices (instant) ---------- */
 let OFFICES=[];
 const words=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().split(' ').filter(Boolean);
-fetch('dental_offices.json').then(r=>r.json()).then(d=>{OFFICES=d.map(o=>({o,name:words([o.n,...(o.k||[])].join(' ')),
+fetch('dental_offices.json?v=2026-12-09-hours2') /* bump when the office data changes so phones skip the cached copy */.then(r=>r.json()).then(d=>{OFFICES=d.map(o=>({o,name:words([o.n,...(o.k||[])].join(' ')),
   all:words([o.n,...(o.k||[]),...(o.d||[]),o.s,o.c,o.z,...(o.t||[])].join(' '))}));renderStops();renderResult()}).catch(()=>{});
 function officePlace(o){const d=o.d||[],st=o.c==='Truckee'?'CA':'NV';
   return{main:o.n,sub:`${o.s}, ${o.c}`,label:`${o.n}, ${o.s}, ${o.c}, ${st} ${o.z}`,lat:o.la,lon:o.lo,phone:o.p||'',
