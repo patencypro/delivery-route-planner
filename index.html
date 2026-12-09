@@ -69,7 +69,10 @@ summary{cursor:pointer;font-weight:600;font-size:14px;min-height:32px;display:fl
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
 .note{color:var(--muted);font-size:13px;margin:6px 0 0}
 .err{color:#c92a2a;font-size:14px;margin:8px 0 0}
-.opts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-top:8px}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px;margin-top:8px}
+input[type=date]{width:100%;font:16px Inter,sans-serif;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:44px}
+.hrs{display:block;font-size:13px;color:var(--muted)}.hrs.warn{color:#c92a2a;font-weight:600}.hrs.wait{color:#b35c00;font-weight:600}.hrs.ok{color:var(--ok)}
+.skipped{margin-top:12px;padding:12px 14px;border-radius:12px;border:1px solid color-mix(in srgb,#c92a2a 35%,transparent);font-size:14px}
 .opts label{font-size:13px;color:var(--muted)}
 .summary{display:flex;gap:18px;flex-wrap:wrap;margin:16px 0 4px;padding:14px;border-radius:12px;background:var(--panel)}
 .summary div{font-size:13px;color:var(--muted)}
@@ -125,6 +128,7 @@ ol.run .eta{font-family:Archivo,sans-serif;font-size:15px;white-space:nowrap}
   <div class="row" id="stopTools" hidden><button class="btn" type="button" id="clearStops">Clear all stops</button></div>
 
   <div class="opts">
+    <div><label for="day">Delivery day</label><input type="date" id="day"></div>
     <div><label for="leaveAt">Leave at</label><input type="time" id="leaveAt"></div>
     <div><label for="service">Minutes per stop</label><input type="number" id="service" min="0" max="120" value="5"></div>
   </div>
@@ -134,7 +138,7 @@ ol.run .eta{font-family:Archivo,sans-serif;font-size:15px;white-space:nowrap}
   <p class="err" id="err" hidden></p>
 
   <div id="result"></div>
-  <p class="note" style="margin-top:24px">Dental offices: NPI Registry and OpenStreetMap, Dec 2026. Addresses: Washoe County, Photon, Nominatim. Routing: OSRM. Drive times don't include live traffic.</p>
+  <p class="note" style="margin-top:24px">Dental offices: NPI Registry and OpenStreetMap, Dec 2026. Office hours: collected Dec 2026 from office websites and listings; call ahead if it matters. Addresses: Washoe County, Photon, Nominatim. Routing: OSRM. Drive times don't include live traffic.</p>
 </section>
 <div id="map"></div>
 </div>
@@ -195,10 +199,10 @@ async function nominatim(q,limit){ // OpenStreetMap Nominatim: backup, only for 
 let OFFICES=[];
 const words=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().split(' ').filter(Boolean);
 fetch('dental_offices.json').then(r=>r.json()).then(d=>{OFFICES=d.map(o=>({o,name:words([o.n,...(o.k||[])].join(' ')),
-  all:words([o.n,...(o.k||[]),...(o.d||[]),o.s,o.c,o.z,...(o.t||[])].join(' '))}))}).catch(()=>{});
+  all:words([o.n,...(o.k||[]),...(o.d||[]),o.s,o.c,o.z,...(o.t||[])].join(' '))}));renderStops();renderResult()}).catch(()=>{});
 function officePlace(o){const d=o.d||[],st=o.c==='Truckee'?'CA':'NV';
   return{main:o.n,sub:`${o.s}, ${o.c}`,label:`${o.n}, ${o.s}, ${o.c}, ${st} ${o.z}`,lat:o.la,lon:o.lo,phone:o.p||'',
-    docs:d.slice(0,3).join(', ')+(d.length>3?` +${d.length-3} more`:''),spec:(o.t||[]).join(', '),kind:'office'}}
+    docs:d.slice(0,3).join(', ')+(d.length>3?` +${d.length-3} more`:''),spec:(o.t||[]).join(', '),hours:o.hq!=='low'&&o.h||null,web:o.w||'',kind:'office'}}
 function localSearch(q,limit){
   const qs=words(q);if(!qs.length)return[];
   const out=[];
@@ -245,7 +249,7 @@ function attachSearch(input,onPick){
   let items=[],act=-1,t,ctl,note='';
   const hide=()=>{box.classList.remove('on');act=-1};
   const tag=p=>p.kind==='office'?'<span class="tag">Dental office</span>':p.kind==='home'?'<span class="tag home">Home</span>':'';
-  const render=()=>{box.innerHTML=items.map((p,i)=>`<button type="button" data-i="${i}" class="${i===act?'act':''}">${tag(p)}${esc(p.main)}<small>${esc(p.sub)}</small>${p.docs?`<small class="docs">${esc(p.docs)}${p.spec?' · '+esc(p.spec):''}</small>`:''}</button>`).join('')+(note?`<div class="msg">${note}</div>`:'');
+  const render=()=>{box.innerHTML=items.map((p,i)=>`<button type="button" data-i="${i}" class="${i===act?'act':''}">${tag(p)}${esc(p.main)}<small>${esc(p.sub)}</small>${p.docs?`<small class="docs">${esc(p.docs)}${p.spec?' · '+esc(p.spec):''}</small>`:''}${p.kind==='office'?`<small class="docs">${esc(hoursText(p,true))}</small>`:''}</button>`).join('')+(note?`<div class="msg">${note}</div>`:'');
     box.classList.toggle('on',!!(items.length||note))};
   const add=r=>{for(const p of r){if(items.length>=8)break;
     if(!items.some(o=>Math.abs(o.lat-p.lat)<3e-4&&Math.abs(o.lon-p.lon)<3e-4&&(o.kind!=='addr'||o.main===p.main)))items.push(p)}
@@ -313,7 +317,7 @@ function renderStops(){
   const n=state.stops.length;
   $('#stopCount').textContent=n?`${n} stop${n>1?'s':''}`:'';
   $('#stopTools').hidden=!n;
-  $('#stops').innerHTML=n?state.stops.map(s=>`<li><span class="num g">•</span><span class="t">${esc(s.main)}<span class="sub">${esc(s.sub)}</span></span><button class="btn icon" type="button" aria-label="Remove ${esc(s.main)}" data-rm="${esc(s.id)}">✕</button></li>`).join(''):'<li class="empty">No stops yet. Search above, or paste a list.</li>';
+  $('#stops').innerHTML=n?state.stops.map(s=>`<li><span class="num g">•</span><span class="t">${esc(s.main)}<span class="sub">${esc(s.sub)}</span>${(()=>{const w=windowsFor(s);return w?`<span class="hrs ${w.length?'':'warn'}">${esc(hoursText(s))}</span>`:''})()}</span><button class="btn icon" type="button" aria-label="Remove ${esc(s.main)}" data-rm="${esc(s.id)}">✕</button></li>`).join(''):'<li class="empty">No stops yet. Search above, or paste a list.</li>';
 }
 $('#stops').addEventListener('click',e=>{const b=e.target.closest('[data-rm]');if(!b)return;state.stops=state.stops.filter(s=>s.id!==b.dataset.rm);changed()});
 $('#clearStops').onclick=()=>{if($('#clearStops').dataset.arm){state.stops=[];delete $('#clearStops').dataset.arm;$('#clearStops').textContent='Clear all stops';changed()}else{$('#clearStops').dataset.arm=1;$('#clearStops').textContent='Tap again to clear';setTimeout(()=>{delete $('#clearStops').dataset.arm;$('#clearStops').textContent='Clear all stops'},3000)}};
@@ -330,6 +334,9 @@ $('#bulkGo').onclick=async()=>{
 
 /* ---------- options ---------- */
 const now=new Date();if(!state.leaveAt)state.leaveAt=`${String(now.getHours()).padStart(2,'0')}:${String(Math.ceil(now.getMinutes()/5)*5%60).padStart(2,'0')}`;
+const todayStr=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
+if(!state.day||state.day<todayStr())state.day=todayStr();
+$('#day').value=state.day;$('#day').onchange=e=>{state.day=e.target.value||todayStr();changed()};
 $('#leaveAt').value=state.leaveAt;$('#service').value=state.service;
 $('#leaveAt').onchange=e=>{state.leaveAt=e.target.value;save();renderResult()};
 $('#service').onchange=e=>{state.service=Math.max(0,+e.target.value||0);save();renderResult()};
@@ -339,11 +346,40 @@ const OSRM='https://router.project-osrm.org';
 const cstr=pts=>pts.map(p=>`${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
 function showErr(m){const e=$('#err');e.textContent=m||'';e.hidden=!m}
 async function osrm(path){const r=await fetch(OSRM+path);const j=await r.json().catch(()=>({}));if(!r.ok||j.code!=='Ok')throw new Error(j.message||j.code||'Routing failed ('+r.status+')');return j}
+/* ---------- opening hours ---------- */
+const DAYS=['su','mo','tu','we','th','fr','sa'],DAYNAME=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const dayDate=()=>{const [y,m,d]=(state.day||todayStr()).split('-').map(Number);return new Date(y,m-1,d)};
+const toSec=x=>{const [h,m]=x.split(':').map(Number);return h*3600+m*60};
+const secClock=s=>{const d=dayDate();d.setHours(0,0,s,0);return d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})};
+function officeFor(p){if(!p)return null;const x=OFFICES.find(x=>Math.abs(x.o.la-p.lat)<1e-5&&Math.abs(x.o.lo-p.lon)<1e-5);return x?x.o:null}
+function hoursOf(p){if(p&&p.hours)return p.hours;const o=officeFor(p);return o&&o.hq!=='low'&&o.h||null} // low-confidence hours never steer the route
+function windowsFor(p){const h=hoursOf(p);if(!h)return null; // null = hours unknown, treated as open
+  return (h[DAYS[dayDate().getDay()]]||[]).map(r=>r.split('-').map(toSec)).sort((a,b)=>a[0]-b[0])}
+function hoursText(p,short){const w=windowsFor(p),dn=DAYNAME[dayDate().getDay()];
+  if(!w)return short?'Hours unknown':'';
+  if(!w.length)return `Closed ${dn}`;
+  return `${short?dn.slice(0,3)+' ':'Open '}${w.map(([a,b])=>`${secClock(a)}–${secClock(b)}`).join(', ')}`}
+function simulate(order,c){ // arrival must be inside an opening window with time to finish the drop-off; early = wait for opening
+  let t=c.leave,prev=c.startIdx,lateN=0,late=0;const arr=[];
+  for(const i of order){t+=prev==null?0:c.D[prev][i];const w=c.win[i];let wait=0,bad=false;
+    if(w){const ok=w.find(([o,cl])=>t<=cl-c.svc);
+      if(ok){if(t<ok[0]){wait=ok[0]-t;t=ok[0]}}else{bad=true;lateN++;late+=Math.max(600,t-(w.length?w.at(-1)[1]:0))}}
+    arr.push({i,wait,bad});t+=c.svc;prev=i}
+  if(prev!=null&&c.round)t+=c.D[prev][c.startIdx];else if(prev!=null&&c.endIdx!=null)t+=c.D[prev][c.endIdx];
+  return{cost:(t-c.leave)+lateN*1e6+late*10,lateN,arr}}
+function improve(order,c){let cur=order.slice(),best=simulate(cur,c),more=true,guard=0;
+  while(more&&guard++<60){more=false;
+    for(let i=0;i<cur.length;i++)for(let j=0;j<cur.length;j++){if(i===j)continue;const n=cur.slice();n.splice(j,0,...n.splice(i,1));const r=simulate(n,c);if(r.cost<best.cost-1){cur=n;best=r;more=true}}
+    for(let i=0;i<cur.length-1;i++)for(let j=i+1;j<cur.length;j++){const n=[...cur.slice(0,i),...cur.slice(i,j+1).reverse(),...cur.slice(j+1)];const r=simulate(n,c);if(r.cost<best.cost-1){cur=n;best=r;more=true}}}
+  return{order:cur,...best}}
+
 $('#go').onclick=async()=>{
-  showErr('');const S=state.startMode==='addr',E=state.endMode,stops=state.stops;
+  showErr('');const S=state.startMode==='addr',E=state.endMode;
   if(S&&!state.start)return showErr('Choose a start address, or switch Start to "Best first stop".');
   if(E==='addr'&&!state.end)return showErr('Choose a finish address, or pick another Finish option.');
-  if(!stops.length)return showErr('Add at least one stop.');
+  if(!state.stops.length)return showErr('Add at least one stop.');
+  const closed=state.stops.filter(p=>{const w=windowsFor(p);return w&&!w.length}),stops=state.stops.filter(p=>!closed.includes(p));
+  if(!stops.length)return showErr(`All of these offices are closed on ${DAYNAME[dayDate().getDay()]}. Pick another delivery day.`);
   const btn=$('#go');btn.disabled=true;btn.innerHTML='<span class="spin"></span> Working out the best order…';
   try{
     const pts=[...(S?[state.start]:[]),...stops,...(E==='addr'?[state.end]:[])];
@@ -363,10 +399,21 @@ $('#go').onclick=async()=>{
         seq=[...seq.slice(k+1),...seq.slice(0,k+1)];
       }
     }
+    const win=pts.map(p=>stops.includes(p)?windowsFor(p):null);
+    if(win.some(Boolean)&&stops.length>1){ // some offices have posted hours: reorder so each is reached while open
+      const D=(await osrm(`/table/v1/driving/${cstr(pts)}?annotations=duration`)).durations;
+      const [lh,lm]=(state.leaveAt||'08:00').split(':').map(Number);
+      const c={D,win,svc:state.service*60,leave:lh*3600+lm*60,round,startIdx:S?0:null,endIdx:E==='addr'?pts.length-1:null};
+      const si=pts.map((p,i)=>i).filter(i=>stops.includes(pts[i]));
+      const close=i=>win[i]&&win[i].length?win[i].at(-1)[1]:1e9,open=i=>win[i]&&win[i].length?win[i][0][0]:0;
+      const seeds=[seq.filter(i=>si.includes(i)),[...si].sort((a,b)=>close(a)-close(b)),[...si].sort((a,b)=>open(a)-open(b)||close(a)-close(b))];
+      const best=seeds.map(o=>improve(o,c)).sort((a,b)=>a.cost-b.cost)[0];
+      seq=[...(S?[0]:[]),...best.order,...(E==='addr'?[pts.length-1]:[])];
+    }
     const ordered=seq.map(i=>pts[i]);const path=round?[...ordered,ordered[0]]:ordered;
     let legs=[],geo=null;
     if(path.length>1){const r=await osrm(`/route/v1/driving/${cstr(path)}?overview=full&geometries=geojson`);legs=r.routes[0].legs.map(l=>({d:l.distance,t:l.duration}));geo=r.routes[0].geometry.coordinates.map(c=>[c[1],c[0]])}
-    state.result={order:ordered.map(p=>p.id),round,legs,geo,done:{}};save();renderResult();fitAll();
+    state.result={order:ordered.map(p=>p.id),round,legs,geo,done:{},skipped:closed.map(p=>p.id)};save();renderResult();fitAll();
     if(matchMedia('(max-width:760px)').matches)$('#result').scrollIntoView({behavior:'smooth'});
   }catch(e){showErr('Could not plan the route: '+e.message+'. Check that every address is reachable by road, then try again.')}
   btn.disabled=false;btn.textContent='Find the fastest route';
@@ -384,19 +431,26 @@ function renderResult(){
   const pts=R.order.map(byId);if(pts.some(p=>!p)){state.result=null;save();box.innerHTML='';return}
   const S=state.startMode==='addr',E=state.endMode==='addr';
   const full=R.round?[...pts,pts[0]]:pts;
-  const nStops=state.stops.length,svc=state.service*60;
+  const nStops=full.filter((q,j)=>!(j===0&&S)&&!(j===full.length-1&&(R.round||E))).length,svc=state.service*60;let waitTot=0,badN=0;
   const drive=R.legs.reduce((a,l)=>a+l.t,0),km=R.legs.reduce((a,l)=>a+l.d,0);
-  const [h,m]=(state.leaveAt||'08:00').split(':').map(Number);let t=new Date();t.setHours(h,m,0,0);
+  const [h,m]=(state.leaveAt||'08:00').split(':').map(Number);let t=dayDate();t.setHours(h,m,0,0);
   const rows=full.map((p,i)=>{
     const isStart=i===0&&S,isEnd=(i===full.length-1)&&(R.round||E);
     if(i>0){t=new Date(t.getTime()+R.legs[i-1].t*1000)}
-    const eta=clock(t);
     const isStop=!isStart&&!isEnd;const n=full.slice(0,i+1).filter((q,j)=>!(j===0&&S)&&!(j===full.length-1&&(R.round||E))).length;
+    let hrs='';
+    if(isStop){const w=windowsFor(p),sec=(t-dayDate())/1000;
+      if(w){const ok=w.find(([o,cl])=>sec<=cl-svc);
+        if(!ok){badN++;hrs=`<span class="hrs warn">Closed when you get there · ${esc(hoursText(p))}</span>`}
+        else if(sec<ok[0]){const wt=ok[0]-sec;waitTot+=wt;t=new Date(t.getTime()+wt*1000);hrs=`<span class="hrs wait">Opens ${secClock(ok[0])} · wait ${dur(wt)}</span>`}
+        else hrs=`<span class="hrs ok">${esc(hoursText(p))}</span>`}
+      else hrs='<span class="hrs">Hours unknown</span>'}
+    const eta=clock(t);
     if(isStop)t=new Date(t.getTime()+svc*1000);
     const leg=i>0?`${dur(R.legs[i-1].t)} · ${dist(R.legs[i-1].d)}`:'Depart';
     const done=isStop&&R.done[p.id];
     return `<li class="${done?'done':''}"><span class="num ${isStart?'s':isEnd?'e':''}">${isStart?'S':isEnd?'F':n}</span>
-      <span class="t">${esc(p.main)}<span class="sub">${esc(p.sub)}</span><span class="leg">${leg}</span></span>
+      <span class="t">${esc(p.main)}<span class="sub">${esc(p.sub)}</span><span class="leg">${leg}</span>${hrs}</span>
       <span style="text-align:right"><span class="eta">${eta}</span><span class="acts" style="margin-top:6px">${isStop?`<button class="btn icon" type="button" aria-label="Mark delivered" aria-pressed="${!!done}" data-done="${esc(p.id)}">${done?'↺':'✓'}</button>`:''}${isStop&&p.phone?`<a class="btn icon" aria-label="Call ${esc(p.main)}" href="tel:${esc(p.phone)}">Call</a>`:''}${!isStart?`<a class="btn icon" aria-label="Navigate to ${esc(p.main)} in Google Maps" href="${gUrl(null,p,[])}" target="_blank" rel="noopener">Go</a>`:''}</span></span></li>`;
   }).join('');
   // Google Maps links: at most 9 waypoints per link (mobile limit), legs overlap at the joins
@@ -404,7 +458,10 @@ function renderResult(){
   if(!S){const c=full.slice(0,10);links.push(gUrl(null,c.at(-1),c.slice(0,-1)));i=c.length-1}
   while(i<full.length-1){const c=full.slice(i,i+11);links.push(gUrl(c[0],c.at(-1),c.slice(1,-1)));i+=c.length-1}
   const doneN=Object.values(R.done).filter(Boolean).length;
-  box.innerHTML=`<div class="summary"><div><span class="big">${dur(drive+svc*nStops)}</span>total with stops</div><div><span class="big">${dist(km)}</span>${dur(drive)} driving</div><div><span class="big">${doneN}/${nStops}</span>delivered</div></div>
+  const skipped=(R.skipped||[]).map(byId).filter(Boolean);
+  box.innerHTML=`<div class="summary"><div><span class="big">${dur(drive+svc*nStops+waitTot)}</span>total${waitTot?` incl. ${dur(waitTot)} waiting`:' with stops'}</div><div><span class="big">${dist(km)}</span>${dur(drive)} driving</div><div><span class="big">${doneN}/${nStops}</span>delivered</div></div>
+    ${badN?`<p class="err">${badN} stop${badN>1?'s':''} can't be reached while open with this start time. Try leaving earlier or another day.</p>`:''}
+    ${skipped.length?`<div class="skipped"><strong>Left off the route — closed ${DAYNAME[dayDate().getDay()]}:</strong> ${skipped.map(p=>esc(p.main)).join(', ')}</div>`:''}
     <ol class="run">${rows}</ol>
     <div class="gm">${links.map((u,k)=>`<a class="btn" href="${u}" target="_blank" rel="noopener">Open ${links.length>1?`part ${k+1} of ${links.length}`:'whole route'} in Google Maps</a>`).join('')}
     <button class="btn" type="button" id="copy">Copy stop order</button></div>
