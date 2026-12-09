@@ -130,7 +130,7 @@ ol.run .eta{font-family:Archivo,sans-serif;font-size:15px;white-space:nowrap}
   <p class="err" id="err" hidden></p>
 
   <div id="result"></div>
-  <p class="note" style="margin-top:24px">Address search: OpenStreetMap (Photon). Routing: OSRM. Drive times don't include live traffic.</p>
+  <p class="note" style="margin-top:24px">Address search: OpenStreetMap (Photon, with Nominatim as backup). Routing: OSRM. Drive times don't include live traffic.</p>
 </section>
 <div id="map"></div>
 </div>
@@ -161,12 +161,28 @@ function fmt(f){
   const rest=[a.name&&a.name!==a.street?street:'',a.city||a.town||a.village||a.district||a.county,a.state,a.postcode].filter(x=>x&&x!==main);
   return{main,sub:[...new Set(rest)].join(', '),label:[main,...new Set(rest)].join(', '),lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0]};
 }
-async function geocode(q,limit,signal){
+let photonDownUntil=0;
+async function geocode(q,limit,signal){ // Photon: fast type-ahead suggestions
+  if(Date.now()<photonDownUntil)throw new Error('photon down');
   const b=bias();let u=`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=${limit}&lang=en`;
   if(b)u+=`&lat=${b.lat.toFixed(4)}&lon=${b.lon.toFixed(4)}`;
-  const r=await fetch(u,{signal});if(!r.ok)throw new Error('search '+r.status);
-  return (await r.json()).features.map(fmt).filter(p=>p.main);
+  const c=new AbortController(),tm=setTimeout(()=>c.abort(),6000);signal?.addEventListener('abort',()=>c.abort());
+  try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw new Error('search '+r.status);
+    return (await r.json()).features.map(fmt).filter(p=>p.main)}
+  catch(e){if(!signal?.aborted)photonDownUntil=Date.now()+120000;throw e}
+  finally{clearTimeout(tm)}
 }
+async function nominatim(q,limit){ // OpenStreetMap Nominatim: backup, only for a deliberate search (its rules forbid type-ahead)
+  const b=bias();let u=`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=${limit}&q=${encodeURIComponent(q)}`;
+  if(b)u+=`&viewbox=${b.lon-1},${b.lat+1},${b.lon+1},${b.lat-1}`;
+  const r=await fetch(u);if(!r.ok)throw new Error('search '+r.status);
+  return (await r.json()).map(x=>{const a=x.address||{},street=[a.house_number,a.road].filter(Boolean).join(' ');
+    const main=x.name&&x.name!==a.road?x.name:(street||x.display_name.split(',')[0]);
+    const rest=[x.name&&x.name!==a.road?street:'',a.city||a.town||a.village||a.suburb||a.county,a.state,a.postcode].filter(v=>v&&v!==main);
+    return{main,sub:[...new Set(rest)].join(', '),label:[main,...new Set(rest)].join(', '),lat:+x.lat,lon:+x.lon}})
+    .filter((p,i,a)=>a.findIndex(o=>o.label===p.label)===i);
+}
+async function findOne(q){try{return {p:(await geocode(q,1))[0],slow:false}}catch(e){return {p:(await nominatim(q,1))[0],slow:true}}}
 function attachSearch(input,onPick){
   const box=document.createElement('div');box.className='sug';input.after(box);
   let items=[],act=-1,t,ctl;
@@ -176,11 +192,14 @@ function attachSearch(input,onPick){
   input.addEventListener('input',()=>{clearTimeout(t);const q=input.value.trim();if(q.length<3){hide();return}
     t=setTimeout(async()=>{ctl?.abort();ctl=new AbortController();
       box.innerHTML='<div class="msg"><span class="spin"></span> Searching…</div>';box.classList.add('on');
-      try{items=await geocode(q,6,ctl.signal);act=items.length?0:-1;render()}catch(e){if(e.name!=='AbortError'){box.innerHTML='<div class="msg">Search is unavailable right now. Check your connection.</div>'}}},300)});
-  input.addEventListener('keydown',e=>{if(!box.classList.contains('on'))return;
+      try{items=await geocode(q,6,ctl.signal);act=items.length?0:-1;render()}catch(e){if(!ctl.signal.aborted){items=[];box.innerHTML='<div class="msg">Live suggestions are down right now. Press Enter (or Go) to search.</div>'}}},300)});
+  const deep=async q=>{clearTimeout(t);ctl?.abort();box.innerHTML='<div class="msg"><span class="spin"></span> Searching…</div>';box.classList.add('on');
+    try{items=await nominatim(q,6);act=items.length?0:-1;render()}catch(e){box.innerHTML='<div class="msg">Search is unavailable right now. Check your connection.</div>'}};
+  input.addEventListener('keydown',e=>{const on=box.classList.contains('on');
+    if(e.key==='Enter'){e.preventDefault();if(on&&items.length&&act>=0)pick(act);else if(input.value.trim().length>=3)deep(input.value.trim());return}
+    if(!on)return;
     if(e.key==='ArrowDown'){act=Math.min(items.length-1,act+1);render();e.preventDefault()}
     else if(e.key==='ArrowUp'){act=Math.max(0,act-1);render();e.preventDefault()}
-    else if(e.key==='Enter'){pick(act);e.preventDefault()}
     else if(e.key==='Escape')hide()});
   box.addEventListener('mousedown',e=>e.preventDefault());
   box.addEventListener('click',e=>{const b=e.target.closest('button[data-i]');if(b)pick(+b.dataset.i)});
@@ -228,8 +247,8 @@ $('#bulkGo').onclick=async()=>{
   const lines=$('#bulkText').value.split('\n').map(s=>s.trim()).filter(Boolean);if(!lines.length)return;
   const btn=$('#bulkGo'),msg=$('#bulkMsg'),missed=[];btn.disabled=true;
   for(let i=0;i<lines.length;i++){msg.textContent=`Finding ${i+1} of ${lines.length}…`;
-    try{const [p]=await geocode(lines[i],1);if(p){state.stops.push({id:uid(),...p});changed()}else missed.push(lines[i])}catch(e){missed.push(lines[i])}
-    await new Promise(r=>setTimeout(r,250))}
+    let slow=true;try{const f=await findOne(lines[i]);slow=f.slow;if(f.p){state.stops.push({id:uid(),...f.p});changed()}else missed.push(lines[i])}catch(e){missed.push(lines[i])}
+    await new Promise(r=>setTimeout(r,slow?1100:250))}
   btn.disabled=false;$('#bulkText').value=missed.join('\n');
   msg.textContent=missed.length?`Added ${lines.length-missed.length}. Couldn't find ${missed.length} — they're left in the box; add a city or ZIP and try again.`:`Added all ${lines.length}. Check the list below.`;
   fitAll();
